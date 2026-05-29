@@ -85,13 +85,15 @@ Look for the `.apj` file (e.g. `arduplane.apj`) and flash it to your flight cont
 ---
 
 ## 5. Custom Firmware (Enabling/Disabling Features)
-Flight controllers with a 1MB flash limit (like the Matek F405) disable non-essential features to save space. You can manually enable them, but you may need to disable other features to prevent a "flash overflow" error.
+Flight controllers with a 1MB flash limit (like the Matek F405) disable non-essential features to save space. You can manually enable them using `waf configure` flags. 
+
+*(Note: Flags are strictly case-sensitive!)*
 
 ```bash
 cd ~/ardupilot
 
-# Example: Enable System ID mode, but disable QuadPlane to save space
-./waf configure --board MatekF405-TE --enable-Mode-SystemID --disable-quadplane
+# Example: Enable System ID mode, Enable ESC Telemetry, and disable QuadPlane to save space
+./waf configure --board MatekF405-TE --enable-PLANE_SYSTEMID --enable-RPM_ESC_TELEM --disable-QUADPLANE
 
 # View EVERY available enable/disable flag you can use
 ./waf configure --help
