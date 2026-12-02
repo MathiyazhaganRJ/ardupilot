@@ -1,6 +1,6 @@
 #include "AP_Scripting_config.h"
 
-#if AP_SCRIPTING_ENABLED
+#if AP_SCRIPTING_LUA_ENABLED
 
 #include "AP_Scripting_helpers.h"
 #include <AP_Scripting/lua_generated_bindings.h>
@@ -19,18 +19,14 @@ int lua_new_Parameter(lua_State *L) {
         name = luaL_checkstring(L, 1);
     }
 
-    // This chunk is the same as the auto generated constructor
-    void *ud = lua_newuserdata(L, sizeof(Parameter));
-    new (ud) Parameter();
-    luaL_getmetatable(L, "Parameter");
-    lua_setmetatable(L, -2);
+    auto *p = new_Parameter(L);
 
     if (args == 0) {
         // no arguments, nothing to do
         return 1;
     }
 
-    if (!static_cast<Parameter*>(ud)->init(name)) {
+    if (!p->init(name)) {
         return luaL_error(L, "No parameter: %s", name);
     }
 
@@ -445,11 +441,7 @@ int DroneCAN_Handle::new_handle(lua_State *L)
         return 0;
     }
 
-    // This chunk is the same as the auto generated constructor
-    void *ud = lua_newuserdata(L, sizeof(DroneCAN_Handle));
-    new (ud) DroneCAN_Handle();
-
-    auto *h = static_cast<DroneCAN_Handle*>(ud);
+    auto *h = new_DroneCAN_Handle(L);
 
     h->dc = dc;
     h->signature = sig;
@@ -458,12 +450,9 @@ int DroneCAN_Handle::new_handle(lua_State *L)
     h->canfd = send_canfd;
 #endif
 
-    luaL_getmetatable(L, "DroneCAN_Handle");
-    lua_setmetatable(L, -2);
-
     return 1;
 }
 
 #endif // HAL_ENABLE_DRONECAN_DRIVERS
 
-#endif  // AP_SCRIPTING_ENABLED
+#endif  // AP_SCRIPTING_LUA_ENABLED

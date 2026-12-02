@@ -38,6 +38,7 @@ public:
         GUIDED               = 6, // guided mode, with target waypoint as fence return point
         GUIDED_THROTTLE_PASS = 7, // guided mode, but pilot retains manual throttle control
         AUTOLAND_OR_RTL      = 8, // fixed wing autoland,if enabled, or RTL
+        AUTO_RTL_OR_RTL      = 9, // Auto DO_RETURN_PATH_START/DO_LAND_START, if that fails, RTL, and if that still fails, land
     };
 
     enum class AutoEnable : uint8_t
@@ -71,9 +72,14 @@ public:
     /// returns a bitmask of fences that were changed
     uint8_t enable(bool value, uint8_t fence_types, bool update_auto_mask = true);
 
-    /// enable_configured - allows configured fences to be enabled/disabled.
+    /// enable_configured - enable/disable the fence as a whole: whatever
+    /// FENCE_TYPE holds now, and whatever it comes to hold while the fence
+    /// stays enabled.  The command names every type and enable() masks it by
+    /// the configuration, which is what an RC switch or a GCS enable means;
+    /// passing the configured set instead would freeze the command to the
+    /// types configured at the moment it arrived.
     /// returns a bitmask of fences that were changed
-    uint8_t enable_configured(bool value) { return enable(value, _configured_fences, true); }
+    uint8_t enable_configured(bool value) { return enable(value, AC_FENCE_ALL_FENCES, true); }
 
     /// auto_enabled - automaticaly enable/disable fence depending of flight status
     AutoEnable auto_enabled() const { return static_cast<AutoEnable>(_auto_enabled.get()); }
@@ -113,6 +119,9 @@ public:
     /// pre_arm_check - returns true if all pre-takeoff checks have completed successfully
     bool pre_arm_check(char *failure_msg, const uint8_t failure_msg_len) const;
 
+    // used by AP_Arming for pre-arm checks
+    bool terrain_database_required() const;
+
     ///
     /// methods to check we are within the boundaries and recover
     ///
@@ -121,8 +130,8 @@ public:
     /// disabled_fences can be used to disable fences for certain conditions (e.g. landing)
     uint8_t check(bool disable_auto_fence = false);
 
-    // returns true if the destination is within fence (used to reject waypoints outside the fence)
-    bool check_destination_within_fence(const class Location& loc);
+    // returns true if the location is within fence (used to reject waypoints outside the fence)
+    bool check_location_within_fence(const class Location& loc);
 
     /// get_breaches - returns bit mask of the fence types that have been breached
     uint8_t get_breaches() const { return _breached_fences; }
@@ -151,11 +160,29 @@ public:
     /// get_action - getter for user requested action on limit breach
     Action get_action() const { return _action; }
 
-    /// get_safe_alt - returns maximum safe altitude (i.e. alt_max - margin)
+    /// get_relative_safe_alt_max_m - returns maximum safe altitude in relative frame
+    float get_relative_safe_alt_max_m() const { return _safe_relhome_alt_max_m ; }
+
+    /// get_relative_safe_alt_min_m - returns the minimum safe altitude in relative frame
+    float get_relative_safe_alt_min_m() const { return _safe_relhome_alt_min_m ; }
+
+    /// get_safe_alt_max_m - returns maximum safe altitude in alt max frame (i.e. alt_max - margin)
     float get_safe_alt_max_m() const { return _alt_max_m - _margin_m; }
 
-    /// get_safe_alt_min_m - returns the minimum safe altitude (i.e. alt_min + margin)
+    /// get_safe_alt_min_m - returns the minimum safe altitude in alt min frame (i.e. alt_min + margin)
     float get_safe_alt_min_m() const { return _alt_min_m + _margin_m; }
+
+    /// get_safe_alt_max_m_and_frame - returns maximum safe altitude and its frame via references
+    void get_safe_alt_max_m_and_frame(float &alt, uint8_t &frame) const {
+        alt = _alt_max_m - _margin_m;
+        frame = (uint8_t)_alt_max_type.get();
+    }
+
+    /// get_safe_alt_min_m_and_frame - returns minimum safe altitude and its frame via references
+    void get_safe_alt_min_m_and_frame(float &alt, uint8_t &frame) const {
+        alt = _alt_min_m + _margin_m;
+        frame = (uint8_t)_alt_min_type.get();
+    }
 
     /// get_radius_m - returns the fence radius in meters
     float get_radius_m() const { return _circle_radius_m.get(); }
@@ -185,6 +212,17 @@ public:
     bool sys_status_enabled() const;
     bool sys_status_failed() const;
 
+    // distance in metres from the line segment (start_NE_cm, end_NE_cm) to the nearest
+    // fence of each kind, or FLT_MAX if none is loaded. Positive while inside an
+    // inclusion area or outside an exclusion one, negative once breached. Always
+    // declared (never behind a build guard - AC_Fence.h is included far too broadly
+    // for that to be safe, see AC_Fence.cpp); the definition is gated instead.
+    float distance_line_to_home_inclusion(const Vector2f& start_NE_cm, const Vector2f &end_NE_cm) const;
+    float distance_line_to_inclusion(const Vector2f &start_NE_cm, const Vector2f &end_NE_cm,
+                                     AC_PolyFenceType &fence_type) const;
+    float distance_line_to_circle_exclusion(const Vector2f &start_NE_cm, const Vector2f &end_NE_cm) const;
+    float distance_line_to_polygon_exclusion(const Vector2f &start_NE_cm, const Vector2f &end_NE_cm) const;
+
     AC_PolyFence_loader &polyfence();
     const AC_PolyFence_loader &polyfence() const;
 
@@ -193,8 +231,8 @@ public:
         INCLUSION_UNION = 1U << 1,
         NOTIFY_MARGIN_BREACH = 1U << 2,
     };
-    static bool option_enabled(OPTIONS opt, const AP_Int16 &options) {
-        return (options.get() & int16_t(opt)) != 0;
+    static bool option_enabled(OPTIONS opt, const AP_UInt16 &options) {
+        return (options & uint16_t(opt)) != 0;
     }
     bool option_enabled(OPTIONS opt) const {
         return option_enabled(opt, _options);
@@ -207,6 +245,15 @@ public:
         return _poly_loader.failed_sdcard_storage();
     }
 #endif
+
+    // get altitude in alt max frame
+    bool get_alt_in_alt_max_frame_m(float &alt) const { return get_alt_in_frame_m(_alt_max_type, alt); }
+    // get altitude in alt min frame
+    bool get_alt_in_alt_min_frame_m(float &alt) const { return get_alt_in_frame_m(_alt_min_type, alt); }
+    // get alt max frame
+    Location::AltFrame get_alt_max_frame() const { return (Location::AltFrame)_alt_max_type.get(); }
+    // get alt min frame
+    Location::AltFrame get_alt_min_frame() const { return (Location::AltFrame)_alt_min_type.get(); }
 
 private:
     static AC_Fence *_singleton;
@@ -223,6 +270,9 @@ private:
     /// check_fence_circle - true if circle fence has been newly breached
     bool check_fence_circle();
 
+    /// update safe alt min
+    void update_safe_alt_min();
+
     /// record_breach - update breach bitmask, time and count
     void record_breach(uint8_t fence_type);
 
@@ -238,6 +288,9 @@ private:
     /// retrieve the current NED position relative to home
     bool get_current_position_NED(Vector3f& currpos) const;
 
+    // get altitude in the supplied frame
+    bool get_alt_in_frame_m(Location::AltFrame alt_frame, float &alt) const;
+
     // additional checks for the different fence types:
     bool pre_arm_check_polygon(char *failure_msg, const uint8_t failure_msg_len) const;
     bool pre_arm_check_circle(char *failure_msg, const uint8_t failure_msg_len) const;
@@ -251,7 +304,23 @@ private:
     AP_Int8         _enabled;           // overall feature control
     AP_Int8         _auto_enabled;      // top level flag for auto enabling fence
     uint8_t         _last_auto_enabled; // value of auto_enabled last time we checked
-    AP_Int8         _configured_fences; // bit mask holding which fences are enabled
+    AP_UInt8        _configured_fences; // bit mask holding which fences are enabled
+    uint8_t         _last_configured_fences; // value of _configured_fences last time we checked
+    // the fence types commanded on - by MAV_CMD_DO_FENCE_ENABLE, an RC
+    // switch, or an auto-enable - independent of what FENCE_TYPE holds.  The
+    // three masks are distinct: _configured_fences is FENCE_TYPE itself, this
+    // is the command alone, and _enabled_fences is what is actually enforced:
+    // this set masked by the configuration, except that FENCE_ENABLE takes
+    // precedence when FENCE_TYPE changes, so a type configured while it is set
+    // is enforced even if the fence was disabled at runtime.  _enabled_fences
+    // is not simply everything configured: a runtime disable empties it with
+    // FENCE_ENABLE still set, and the floor stays out of it until its altitude
+    // is reached.
+    // The command cannot be recovered from _enabled_fences, because
+    // de-configuring a type empties that mask without the fence having been
+    // commanded off, and commanding one type off - the floor on landing, say -
+    // must not stop the rest being enforced once they are configured again.
+    uint8_t         _commanded_fences;
     AP_Enum<Action> _action;            // recovery action specified by user
     AP_Float        _alt_max_m;         // altitude upper limit in meters
     AP_Float        _alt_min_m;         // altitude lower limit in meters
@@ -261,8 +330,10 @@ private:
     AP_Int8         _total;             // number of polygon points saved in eeprom
     AP_Int8         _ret_rally;         // return to fence return point or rally point/home
     AP_Int16        _ret_altitude;      // return to this altitude
-    AP_Int16        _options;           // options bitmask, see OPTIONS enum
+    AP_UInt16       _options;           // options bitmask, see OPTIONS enum
     AP_Float        _notify_freq;       // margin notification frequency
+    AP_Enum<Location::AltFrame> _alt_max_type;  // altitude max frame type
+    AP_Enum<Location::AltFrame> _alt_min_type;  // altitude min frame type
 
     // backup fences
     float           _alt_max_backup_m;          // backup altitude upper limit in meters used to refire the breach if the vehicle continues to move further away
@@ -282,6 +353,8 @@ private:
     // other internal variables
     float           _home_distance_m;   // distance from home in meters (provided by main code)
     float           _fence_distance_m;  // distance to the nearest fence
+    float           _safe_relhome_alt_max_m ;    // calculated safe alt max
+    float           _safe_relhome_alt_min_m ;    // calculated safe alt min
 
     // breach information
     uint8_t         _breached_fences;       // bitmask holding the fence types that were breached (i.e. AC_FENCE_TYPE_ALT_MIN, AC_FENCE_TYPE_CIRCLE)

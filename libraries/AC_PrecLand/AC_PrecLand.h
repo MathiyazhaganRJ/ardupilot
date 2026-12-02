@@ -105,7 +105,7 @@ public:
     // return the last known landing position in Earth Frame NED meters.
     void get_last_detected_landing_pos_NED_m(Vector3p &pos) const { pos = _last_target_pos_rel_origin_ned_m; }
 
-    // return the last known postion of the vehicle when the target was detected in Earth Frame NED meters.
+    // return the last known position of the vehicle when the target was detected in Earth Frame NED meters.
     void get_last_vehicle_pos_when_target_detected_NED_m(Vector3p &pos) const { pos = _last_vehicle_pos_ned_m; }
 
     // Parameter getters
@@ -211,7 +211,7 @@ private:
     AP_Int8                     _retry_behave;          // Action to do when trying a landing retry
     AP_Float                    _sensor_min_alt_m;      // PrecLand minimum height required for detecting target
     AP_Float                    _sensor_max_alt_m;      // PrecLand maximum height the sensor can detect target
-    AP_Int16                    _options;               // Bitmask for extra options
+    AP_UInt16                   _options;               // Bitmask for extra options
     AP_Enum<Rotation>           _orient;                // Orientation of camera/sensor
 
     uint32_t                    _last_update_ms;            // system time in millisecond when update was last called

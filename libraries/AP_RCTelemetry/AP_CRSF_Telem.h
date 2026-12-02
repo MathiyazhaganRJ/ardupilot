@@ -19,6 +19,7 @@
 #if HAL_CRSF_TELEM_ENABLED
 
 #include <AP_OSD/AP_OSD.h>
+#include <AP_CRSF/AP_CRSF_Protocol.h>
 #include <AP_RCProtocol/AP_RCProtocol_CRSF.h>
 #include "AP_RCTelemetry.h"
 #include <AP_HAL/utility/sparse-endian.h>
@@ -43,6 +44,12 @@ public:
     static const uint8_t PASSTHROUGH_MULTI_PACKET_FRAME_MAX_SIZE = 9U;
     static const uint8_t CRSF_RX_DEVICE_PING_MAX_RETRY = 50U;
 
+    // Import shared types from AP_CRSF namespace
+    using HeartbeatFrame = AP_CRSF_Protocol::HeartbeatFrame;
+    using CommandFrame = AP_CRSF_Protocol::CommandFrame;
+    using ParameterPingFrame = AP_CRSF_Protocol::ParameterPingFrame;
+    using ParameterDeviceInfoFrame = AP_CRSF_Protocol::ParameterDeviceInfoFrame;
+
     // Broadcast frame definitions courtesy of TBS
     struct PACKED GPSFrame {   // curious fact, calling this GPS makes sizeof(GPS) return 1!
         int32_t latitude; // ( degree / 10`000`000 )
@@ -51,10 +58,6 @@ public:
         uint16_t gps_heading; // ( degree / 100 )
         uint16_t altitude; // ( meter - 1000m offset )
         uint8_t satellites; // in use ( counter )
-    };
-
-    struct HeartbeatFrame {
-        uint8_t origin; // Device address
     };
 
     struct PACKED BatteryFrame {
@@ -107,27 +110,6 @@ public:
 
     struct PACKED FlightModeFrame {
         char flight_mode[16]; // ( Null-terminated string )
-    };
-
-    // CRSF_FRAMETYPE_COMMAND
-    struct PACKED CommandFrame {
-        uint8_t destination;
-        uint8_t origin;
-        uint8_t command_id;
-        uint8_t payload[9]; // 8 maximum for LED command + crc8
-    };
-
-    // CRSF_FRAMETYPE_PARAM_DEVICE_PING
-    struct PACKED ParameterPingFrame {
-        uint8_t destination;
-        uint8_t origin;
-    };
-
-    // CRSF_FRAMETYPE_PARAM_DEVICE_INFO
-    struct PACKED ParameterDeviceInfoFrame {
-        uint8_t destination;
-        uint8_t origin;
-        uint8_t payload[58];   // largest possible frame is 60
     };
 
     enum ParameterType : uint8_t
@@ -183,32 +165,35 @@ public:
     } _param_request;
 
     const static uint8_t PARAMETER_MENU_ID = 1; // id of the parameter menu
+    const static uint8_t PARAMETER_HIDDEN = 0x80; // bit 7 of a field's type hides it
 
 #if AP_CRSF_SCRIPTING_ENABLED
     // scripted CRSF menus
     // menus follow the predefined ardupilot parameter menu
-    // to avoid a lot of id shuffling at most 10 menus each with at most 20 parameters are allowed
-    // menu indexes are SCRIPTED_MENU_START_ID -> SCRIPTED_MENU_START_ID + 10
-    // parameter indexes are SCRIPTED_MENU_START_ID + 10 + menu_id * MAX_SCRIPTED_MENU_SIZE
+    // a transmitter reads the fields from 1 up to the count in the device info, so menus and
+    // parameters take consecutive ids from SCRIPTED_MENU_START_ID in the order they are added
     const static uint8_t MAX_SCRIPTED_MENUS = 10U;
-    const static uint8_t MAX_SCRIPTED_MENU_SIZE = 20U;
     const static uint8_t MAX_SCRIPTED_PARAMETERS = 255U;
     const static uint8_t MAX_SCRIPTED_PARAMETER_SIZE = 255U;
     const static uint8_t MAX_SCRIPTED_MENU_NAME_LEN = 16;
     const static uint8_t SCRIPTED_MENU_START_ID = AP_OSD_ParamScreen::NUM_PARAMS * AP_OSD_NUM_PARAM_SCREENS + 2;
+    // a folder's list of children ends with 0xFF, so no field can have that id
+    const static uint8_t MAX_SCRIPTED_ID = 0xFE;
 
     // 8-bit parameter ids must be unique within the whole menu structure
     // each parameter has an id, length and packed data
     // to avoid heavy flash usage in the CRSF protocol implementation, the data encoding is
     // managed in lua
     struct ScriptedEntry {
-        uint8_t id; // indexed from the menu id + 1 to menu id + MAX_SCRIPTED_MENU_SIZE
+        uint8_t id; // consecutive from SCRIPTED_MENU_START_ID in the order entries are added
         uint8_t parent_id;
     };
 
     struct ScriptedParameter : public ScriptedEntry {
         uint16_t length;
         const char* data;
+        // true if the script packed this parameter as a COMMAND
+        bool is_command() const { return length > 0 && data[0] == ParameterType::COMMAND; }
     };
 
     // each menu contains a number of parameters and has a name
@@ -230,6 +215,8 @@ public:
         ScriptedParameter* find_parameter(uint8_t param_num);
         ScriptedMenu* find_menu(uint8_t param_num);
         bool remove_menu(uint8_t param_num);
+        // true once another child would not fit in this menu's folder entry
+        bool folder_full() const;
 
         void dump_structure(uint8_t indent);
         ScriptedMenu() {}
@@ -402,8 +389,14 @@ private:
     void calc_command_response();
     void calc_bind();
     void calc_parameter();
+    // the folder the OSD parameters are listed from, the Parameters folder or the root
+    uint8_t osd_param_folder() const;
 #if AP_CRSF_SCRIPTING_ENABLED
     bool calc_scripted_parameter();
+    // true once every id a scripted field can have has been given out
+    bool scripted_ids_exhausted() const { return next_scripted_id > MAX_SCRIPTED_ID; }
+    // id given to the next scripted menu or parameter
+    uint8_t next_scripted_id = SCRIPTED_MENU_START_ID;
 #endif
 #if HAL_CRSF_TELEM_TEXT_SELECTION_ENABLED
     void calc_text_selection( AP_OSD_ParamSetting* param, uint8_t chunk);
@@ -458,7 +451,7 @@ private:
     bool _is_tx_active;
 
     struct {
-        uint8_t destination = AP_RCProtocol_CRSF::CRSF_ADDRESS_BROADCAST;
+        uint8_t destination = AP_CRSF_Protocol::CRSF_ADDRESS_BROADCAST;
         uint8_t frame_type;
     } _pending_request;
 
